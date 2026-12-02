@@ -1,0 +1,35 @@
+# A pushed tag becomes a Release. The tag's commit carries the APK in parts
+# (GitHub refuses files over 100 MB); they are joined and checked here.
+# v…        → the newest release, with the file meem.apk
+# selftest… → a trial: released, downloaded as a visitor, then removed
+name: release
+on:
+  push:
+    tags: ['v*', 'selftest*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Join and check the APK
+        run: |
+          cat parts/meem.apk.* > meem.apk
+          sha256sum -c meem.apk.sha256
+      - name: Release
+        if: startsWith(github.ref_name, 'v')
+        run: gh release create "$TAG" meem.apk meem.apk.sha256 --repo "$REPO" --verify-tag --latest --title "$(head -1 notes.md)" --notes "$(tail -n +2 notes.md)"
+      - name: Trial release
+        if: startsWith(github.ref_name, 'selftest')
+        run: |
+          gh release create "$TAG" meem.apk --repo "$REPO" --verify-tag --prerelease --title "$TAG" --notes "Trial, removed by itself."
+          trap 'gh release delete "$TAG" --repo "$REPO" --cleanup-tag --yes' EXIT
+          sleep 5
+          curl -fsSL --retry 5 --retry-all-errors -o got.apk "https://github.com/$REPO/releases/download/$TAG/meem.apk"
+          cmp got.apk meem.apk
+          echo "A visitor gets the same file."

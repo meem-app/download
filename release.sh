@@ -1,0 +1,58 @@
+#!/bin/bash
+# Publish an Android build:  ./release.sh path/to/app-release.apk [notes.txt]
+# Try the machinery without an app:  ./release.sh --selftest
+# The tag is the APK's own version (v1.0.0, or v1.0.0-b2 if that one exists).
+set -euo pipefail
+cd "$(dirname "$0")"
+ID=com.meemapp.mobile
+CERT=8da1c92245f824838e00882c4ba69cbac1518c297f7ed22622dac665223a331c
+LATEST=https://github.com/meem-app/download/releases/latest/download/meem.apk
+die() { echo "STOP: $*" >&2; exit 1; }
+
+git fetch -q origin main --tags
+W=$(mktemp -d)
+trap 'git worktree remove --force "$W/t" 2>/dev/null || true; rm -rf "$W"' EXIT
+
+if [ "${1:-}" = --selftest ]; then
+  APK=$W/trial.apk
+  head -c 3000000 /dev/urandom > "$APK"
+  TAG=selftest-$(date +%s); TITLE=$TAG; CODE=0; NOTES=
+else
+  APK=${1:?APK path}
+  [ -f "$APK" ] || die "no file $APK"
+  TOOLS=$(ls -d "$HOME"/Library/Android/sdk/build-tools/* | sort -V | tail -1)
+  export JAVA_HOME="${JAVA_HOME:-/Applications/Android Studio.app/Contents/jbr/Contents/Home}"
+  INFO=$("$TOOLS/aapt2" dump badging "$APK")
+  PKG=$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$INFO")
+  CODE=$(sed -n "s/^package:.*versionCode='\([^']*\)'.*/\1/p" <<< "$INFO")
+  NAME=$(sed -n "s/^package:.*versionName='\([^']*\)'.*/\1/p" <<< "$INFO")
+  [ "$PKG" = $ID ] || die "this is $PKG, not $ID"
+  grep -q application-debuggable <<< "$INFO" && die "a debug build"
+  "$TOOLS/apksigner" verify --print-certs "$APK" | grep -q "$CERT" || die "not signed with our key: customers could not update"
+  LAST=$(git for-each-ref --format='%(contents:subject)' 'refs/tags/v*' | sed -n 's/^versionCode=//p' | sort -n | tail -1)
+  [ -z "$LAST" ] || [ "$CODE" -gt "$LAST" ] || die "build $CODE is not higher than the released $LAST"
+  TAG=v$NAME; TITLE="ميم $NAME"
+  git rev-parse -q --verify "refs/tags/$TAG" > /dev/null && TAG=$TAG-b$CODE
+  NOTES=$([ -n "${2:-}" ] && cat "$2" || echo "نزّل الملف meem.apk وافتحه على جوالك.")
+fi
+
+git worktree add -q --detach "$W/t" origin/main
+mkdir "$W/t/parts"
+split -b 45000000 "$APK" "$W/t/parts/meem.apk."
+echo "$(shasum -a 256 "$APK" | cut -d' ' -f1)  meem.apk" > "$W/t/meem.apk.sha256"
+printf '%s\n%s\n' "$TITLE" "$NOTES" > "$W/t/notes.md"
+git -C "$W/t" add -A
+git -C "$W/t" commit -q -m "$TAG"
+git -C "$W/t" tag -a "$TAG" -m "versionCode=$CODE"
+git push origin "refs/tags/$TAG"
+echo "pushed $TAG; GitHub is making the release"
+[ "${1:-}" = --selftest ] && { git tag -d "$TAG" > /dev/null; echo "result: https://github.com/meem-app/download/actions"; exit 0; }
+
+# Done only when a visitor gets this very file from the link on our page.
+for _ in $(seq 1 60); do
+  sleep 10
+  curl -fsL "${LATEST}.sha256" -o "$W/live" 2> /dev/null || continue
+  cmp -s "$W/live" "$W/t/meem.apk.sha256" || continue
+  curl -fsSL "$LATEST" -o "$W/got.apk" && cmp "$W/got.apk" "$APK" && { echo "LIVE: $TAG at $LATEST"; exit 0; }
+done
+die "not live yet, see https://github.com/meem-app/download/actions"
