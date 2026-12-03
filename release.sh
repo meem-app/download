@@ -38,13 +38,26 @@ fi
 
 git worktree add -q --detach "$W/t" origin/main
 mkdir "$W/t/parts"
-split -b 45000000 "$APK" "$W/t/parts/meem.apk."
+# Small pieces, one push each: a slow line drops one big push (HTTP 408).
+split -b 6000000 "$APK" "$W/parts."
+for P in "$W"/parts.*; do
+  mv "$P" "$W/t/parts/meem.apk.${P##*.}"
+  git -C "$W/t" add -A
+  git -C "$W/t" commit -q -m "part ${P##*.}"
+  for TRY in 1 2 3 4 5; do
+    git -C "$W/t" push -q -f origin HEAD:refs/heads/upload && break
+    [ $TRY = 5 ] && die "could not upload part ${P##*.}"
+    sleep 5
+  done
+  echo "part ${P##*.} up"
+done
 echo "$(shasum -a 256 "$APK" | cut -d' ' -f1)  meem.apk" > "$W/t/meem.apk.sha256"
 printf '%s\n%s\n' "$TITLE" "$NOTES" > "$W/t/notes.md"
 git -C "$W/t" add -A
 git -C "$W/t" commit -q -m "$TAG"
 git -C "$W/t" tag -a "$TAG" -m "versionCode=$CODE"
 git push origin "refs/tags/$TAG"
+git push -q origin :refs/heads/upload
 echo "pushed $TAG; GitHub is making the release"
 [ "${1:-}" = --selftest ] && { git tag -d "$TAG" > /dev/null; echo "result: https://github.com/meem-app/download/actions"; exit 0; }
 
