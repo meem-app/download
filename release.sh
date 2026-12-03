@@ -66,6 +66,11 @@ for _ in $(seq 1 60); do
   sleep 10
   curl -fsL "${LATEST}.sha256" -o "$W/live" 2> /dev/null || continue
   cmp -s "$W/live" "$W/t/meem.apk.sha256" || continue
-  curl -fsSL "$LATEST" -o "$W/got.apk" && cmp "$W/got.apk" "$APK" && { echo "LIVE: $TAG at $LATEST"; exit 0; }
+  curl -fsSL "$LATEST" -o "$W/got.apk" && cmp "$W/got.apk" "$APK" || continue
+  # Now our page may offer it: it reads latest.json from main.
+  git pull -q --ff-only origin main
+  python3 manifest.py "$TAG" > "$W/latest.json" && mv "$W/latest.json" latest.json
+  git add latest.json && git commit -q -m "latest.json: $TAG" && git push -q origin main
+  echo "LIVE: $TAG at $LATEST"; exit 0
 done
 die "not live yet, see https://github.com/meem-app/download/actions"
