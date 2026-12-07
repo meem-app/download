@@ -1,11 +1,13 @@
 # A pushed tag becomes a Release. The tag's commit carries the APK in parts
 # (GitHub refuses files over 100 MB); they are joined and checked here.
 # v…        → the newest release, with the file meem.apk
+# tv-v…     → the TV app meem-tv.apk: its own release (never «latest»), and the release «tv»
+#             gets the same file, so …/releases/download/tv/meem-tv.apk is always the newest TV one
 # selftest… → a trial: released, downloaded as a visitor, then removed
 name: release
 on:
   push:
-    tags: ['v*', 'selftest*']
+    tags: ['v*', 'tv-v*', 'selftest*']
 permissions:
   contents: write
 jobs:
@@ -19,11 +21,19 @@ jobs:
       - uses: actions/checkout@v4
       - name: Join and check the APK
         run: |
-          cat parts/meem.apk.* > meem.apk
-          sha256sum -c meem.apk.sha256
+          N=meem; case "$TAG" in tv-v*) N=meem-tv ;; esac
+          echo "N=$N" >> "$GITHUB_ENV"
+          cat parts/$N.apk.* > $N.apk
+          sha256sum -c $N.apk.sha256
       - name: Release
         if: startsWith(github.ref_name, 'v')
         run: gh release create "$TAG" meem.apk meem.apk.sha256 --repo "$REPO" --verify-tag --latest --title "$(head -1 notes.md)" --notes "$(tail -n +2 notes.md)"
+      - name: TV release
+        if: startsWith(github.ref_name, 'tv-v')
+        run: |
+          gh release create "$TAG" meem-tv.apk meem-tv.apk.sha256 --repo "$REPO" --verify-tag --latest=false --title "$(head -1 notes.md)" --notes "$(tail -n +2 notes.md)"
+          gh release view tv --repo "$REPO" > /dev/null 2>&1 || gh release create tv --repo "$REPO" --target "$GITHUB_SHA" --latest=false --title "ميم TV" --notes "أحدث نسخة من ميم للتلفزيون: meem-tv.apk"
+          gh release upload tv meem-tv.apk meem-tv.apk.sha256 --repo "$REPO" --clobber
       - name: Trial release
         if: startsWith(github.ref_name, 'selftest')
         run: |
